@@ -1,0 +1,11 @@
+--- evdi_lib.c.orig	2026-09-08 22:50:07.990166156 +0300
++++ evdi_lib.c	2026-09-08 22:50:07.993471866 +0300
+@@ -339,7 +339,7 @@
+ 
+ static void wait_for_master(const char *device_path)
+ {
+-	const unsigned int TOTAL_WAIT_US = 5000000L;
++	const unsigned int TOTAL_WAIT_US = 1200000L;  /* was 5s; it times out anyway and opens as slave */
+ 	const unsigned int SLEEP_INTERVAL_US = 100000L;
+ 
+ 	unsigned int cnt = TOTAL_WAIT_US / SLEEP_INTERVAL_US;

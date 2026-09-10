@@ -1,0 +1,15 @@
+[Unit]
+Description=Powerlogoy USB panels (Actions AM8268N) extended display
+After=default.target
+PartOf=default.target
+
+[Service]
+Type=simple
+Environment=DISPLAY=:0
+ExecStart=%h/usbdisplay-analysis/driver/start-panels.sh watch
+ExecStop=%h/usbdisplay-analysis/driver/start-panels.sh stop
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

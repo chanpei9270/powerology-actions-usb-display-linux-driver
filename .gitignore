@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+
+# Never commit: vendor binaries are copyrighted, and captures contain
+# images of a private desktop.
+*.exe
+*.pcapng
+*.h264
+*.frames
+captures/
+disassembly.txt
+extracted/
+wineprefix/
+evdi-src/
+*.log
