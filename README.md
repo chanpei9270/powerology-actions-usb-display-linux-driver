@@ -25,6 +25,9 @@ Linux Mint 22 with kernel 7.0, Cinnamon/X11.
 > UCSI/Type-C stack is required for that path, which on some laptops means a
 > newer kernel.
 
+> **Using GNOME on Wayland?** Skip the evdi setup and go to
+> [GNOME Wayland](#gnome-wayland). It needs no kernel module.
+
 ## What it does
 
 - Presents each panel as a **genuine display** via `evdi`, so it appears in
@@ -64,7 +67,8 @@ The control channel is human-readable. The panel announces itself with
 - **X11 only for the launcher.** The driver core (`protocol.py`,
   `evdi_display.py`, and the pixel path in `extend.py`) is display-server
   agnostic, but `start-panels.sh` uses `xrandr` for provider attachment and
-  output placement, and mirror mode uses `x11grab`. See *Wayland* below.
+  output placement, and mirror mode uses `x11grab`. On GNOME Wayland use
+  `gnome_extend.py` instead; see [GNOME Wayland](#gnome-wayland).
 - **Shared USB 2.0 bandwidth.** Two panels on one bus cannot both sustain
   30 Mbps; the default is 18 Mbps each.
 
@@ -241,16 +245,104 @@ Adding monitors makes X rebuild its screen layout. The launcher batches
 modesets into single `xrandr` invocations to minimise it, but some cost is
 unavoidable.
 
-## Wayland
+## GNOME Wayland
 
-The driver core is display-server agnostic — `evdi` creates a real DRM
-connector, and the pixel path reads from evdi rather than from X. Wayland
-compositors generally auto-enable new DRM connectors, which removes the
-provider-attachment and modeset orchestration entirely.
+`gnome_extend.py` turns a panel into an extended monitor without `evdi`, `xrandr`
+or root. GNOME's compositor (Mutter) creates a virtual monitor,
+`cursor_capture` reads its picture and draws the pointer, and GStreamer encodes
+H.264 for the panel.
 
-What would need changing: drop the vestigial `xrandr` calls in `extend.py`,
-replace the arrangement logic in `start-panels.sh` (mostly by deleting it), and
-swap `x11grab` for `kmsgrab` in mirror mode. Untested.
+Tested with one CableTime dock (`1de1:f201`, firmware `23099135`) on Ubuntu
+26.04, GNOME 50 and an AMD GPU. It uses Mutter's own D-Bus API, so it does not
+work on KDE, Sway or other desktops.
+
+### 1. Install the dependencies
+
+Package names are for Ubuntu 26.04:
+
+```bash
+sudo apt install build-essential pkg-config libpipewire-0.3-dev ffmpeg \
+    python3-gi gir1.2-gst-plugins-base-1.0 \
+    gstreamer1.0-plugins-base gstreamer1.0-plugins-bad \
+    gstreamer1.0-plugins-ugly gstreamer1.0-plugins-extra
+```
+
+`ffmpeg` is only used by the test pattern. The default encoder is VA-API; check
+that your GPU offers it with `gst-inspect-1.0 vah264enc`. If it does not, add
+`--encoder x264` to the commands below to encode on the CPU.
+
+### 2. Build and grant access
+
+Run these from the repository folder:
+
+```bash
+make
+sudo install -m 644 70-actions-usbdisplay.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=hidraw --action=change
+```
+
+### 3. Check the panel
+
+This shows a moving test pattern for 15 seconds:
+
+```bash
+./panel_test.py
+```
+
+### 4. Start the extended monitor
+
+```bash
+./gnome_extend.py -v
+```
+
+Stop it with Ctrl-C. The monitor disappears when the program exits.
+
+| Option | Meaning |
+|--------|---------|
+| `--size 1920x1080` | Resolution. The default is `1280x720`; use your screen's native size |
+| `--left` | Place it left of the other monitors instead of on the right |
+| `--fps 30` | Lower the frame rate (default 60) |
+| `--bitrate 12000` | Video bitrate in kbit/s (default 18000) |
+| `--encoder x264` | Encode on the CPU |
+| `--panel 1` | Use the second panel |
+| `--wait` | Wait until the dock is attached |
+
+### 5. Optional: start automatically
+
+`usb-display.service` expects the repository in `~/workspace/usb-display-driver`
+and starts with `--size 1280x720 --left`. This installs it with the current
+folder instead (the path must not contain spaces):
+
+```bash
+mkdir -p ~/.config/systemd/user
+sed "s#%h/workspace/usb-display-driver#$PWD#" usb-display.service \
+  > ~/.config/systemd/user/usb-display.service
+systemctl --user daemon-reload
+systemctl --user enable --now usb-display.service
+```
+
+Edit `ExecStart` in the installed file to change the options, then run
+`systemctl --user daemon-reload` and `systemctl --user restart usb-display`.
+Logs are in `journalctl --user -u usb-display`.
+
+### Known limits
+
+- GNOME treats the monitor as new each time, so a position set in Settings is
+  not remembered. Use `--left` if you want it on the left.
+- An idle dock often ignores the first connection. The program reconnects by
+  itself, which adds about four seconds to the start.
+- The dock tested here always reports 1920x1080, even when it is sent 1280x720.
+- Unplugging the dock and suspend/resume are handled in the code but have not
+  been tested. Neither have two panels at once.
+
+### Other Wayland desktops
+
+The evdi driver core does not depend on X: `evdi` creates a real DRM connector,
+and pixels are read from it directly. Porting it would mean removing the
+`xrandr` calls from `extend.py`, replacing the arrangement logic in
+`start-panels.sh`, and using `kmsgrab` instead of `x11grab` for mirror mode.
+This is untested.
 
 ## Tools
 
@@ -266,6 +358,16 @@ swap `x11grab` for `kmsgrab` in mirror mode. Untested.
 | `make_edid.py` | Patch the EDID to advertise a different refresh rate |
 | `start-panels.sh` | Launcher: `extend`, `mirror`, `stop`, `watch` |
 | `install-dkms.sh` | Register an evdi source tree with DKMS |
+
+In the repository root, for GNOME Wayland:
+
+| File | Purpose |
+|------|---------|
+| `gnome_extend.py` | One panel as an extended monitor, no evdi |
+| `cursor_capture.c` | Reads the virtual monitor and draws the pointer |
+| `panel_test.py` | Test pattern; `--selftest` needs no dock |
+| `70-actions-usbdisplay.rules` | udev rule for access without root |
+| `usb-display.service` | systemd user service |
 
 ## How the protocol was recovered
 
