@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Use a 1de1:f201 USB display dock as an extended monitor on GNOME Wayland.
 
-Mutter creates a virtual monitor, PipeWire delivers its pixels, GStreamer
-encodes H.264 and the dock gets it over HID. No kernel module, no root.
+Mutter creates a virtual monitor, cursor_capture reads its pixels and draws the
+pointer, GStreamer encodes H.264 and the dock gets it over HID. No kernel module, no root.
 The monitor disappears when this program exits. Stop it with Ctrl-C.
 """
-import argparse, os, signal, sys, threading, time
+import argparse, os, signal, subprocess, sys, threading, time
 
 import gi
 gi.require_version("Gst", "1.0")
@@ -13,13 +13,15 @@ gi.require_version("GstApp", "1.0")
 gi.require_version("GLibUnix", "2.0")
 from gi.repository import Gio, GLib, GLibUnix, Gst, GstApp  # noqa: F401
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "driver"))
+HERE = os.path.dirname(os.path.abspath(__file__))
+CAPTURE = os.path.join(HERE, "cursor_capture")
+sys.path.insert(0, os.path.join(HERE, "driver"))
 import protocol as P
 
 BUS = "org.gnome.Mutter.ScreenCast"
 PATH = "/org/gnome/Mutter/ScreenCast"
 DISPLAY = "org.gnome.Mutter.DisplayConfig"
-CURSOR_EMBEDDED = 1
+CURSOR_METADATA = 2     # pointer position arrives separately from the picture
 SILENCE_LIMIT = 10      # seconds; the dock normally answers every heartbeat
 
 
@@ -155,7 +157,7 @@ def place_left(bus, known):
     return True
 
 
-def pipeline_text(node, w, h, args):
+def pipeline_text(fd, w, h, args):
     if args.encoder == "va":
         enc = ("vapostproc ! video/x-raw(memory:VAMemory),format=NV12 ! "
                f"vah264enc name=enc bitrate={args.bitrate} rate-control=cbr aud=true "
@@ -165,8 +167,8 @@ def pipeline_text(node, w, h, args):
                f"x264enc name=enc bitrate={args.bitrate} speed-preset=ultrafast "
                f"tune=zerolatency aud=true bframes=0 key-int-max={args.fps * 2}")
     # Raw frames may be dropped when USB falls behind; encoded ones may not.
-    return (f"pipewiresrc path={node} do-timestamp=true keepalive-time=100 ! "
-            f"video/x-raw,width={w},height={h},max-framerate={args.fps}/1 ! "
+    return (f"fdsrc fd={fd} do-timestamp=true blocksize=1048576 ! "
+            f"rawvideoparse format=bgrx width={w} height={h} framerate={args.fps}/1 ! "
             "queue leaky=downstream max-size-buffers=1 max-size-bytes=0 max-size-time=0 ! "
             f"{enc} ! video/x-h264,profile=constrained-baseline ! "
             "h264parse config-interval=-1 ! "
@@ -182,7 +184,7 @@ class Extender:
         self.error = None
         self.frames = self.bytes = 0
         self.ctl = self.vid = self.pipe = self.session = self.writer = None
-        self.bus = None
+        self.bus = self.capture = None
 
     def quit(self, error=None):
         self.error = self.error or error
@@ -203,7 +205,7 @@ class Extender:
                                  GLib.Variant("(a{sv})", ({},)), "(o)").unpack()[0]
         stream = self.call(self.session, BUS + ".Session", "RecordVirtual",
                            GLib.Variant("(a{sv})", ({
-                               "cursor-mode": GLib.Variant("u", CURSOR_EMBEDDED),
+                               "cursor-mode": GLib.Variant("u", CURSOR_METADATA),
                                "is-platform": GLib.Variant("b", True)},)),
                            "(o)").unpack()[0]
         self.bus.signal_subscribe(BUS, BUS + ".Stream", "PipeWireStreamAdded", stream,
@@ -215,7 +217,11 @@ class Extender:
 
     def on_stream(self, _c, _s, _p, _i, _n, params):
         try:
-            text = pipeline_text(params.unpack()[0], self.state["w"], self.state["h"], self.args)
+            w, h = self.state["w"], self.state["h"]
+            self.capture = subprocess.Popen(
+                [CAPTURE, str(params.unpack()[0]), str(w), str(h), str(self.args.fps)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+            text = pipeline_text(self.capture.stdout.fileno(), w, h, self.args)
             self.pipe = Gst.parse_launch(text)
             gbus = self.pipe.get_bus()
             gbus.add_signal_watch()
@@ -312,6 +318,9 @@ class Extender:
                 self.pipe.set_state(Gst.State.NULL)
             if self.writer:
                 self.writer.join(6)
+            if self.capture:
+                self.capture.kill()
+                self.capture.wait()
             if self.session:
                 try:
                     self.call(self.session, BUS + ".Session", "Stop", None)
@@ -369,6 +378,8 @@ def main():
                     help="place it left of the other monitors (GNOME's default is right)")
     ap.add_argument("--wait", action="store_true", help="wait until the dock is attached")
     args = ap.parse_args()
+    if not os.access(CAPTURE, os.X_OK):
+        sys.exit("cursor_capture is not built; run: make")
     if args.wait:
         wait_for_panel(args.panel)
     panels = P.find_panels()

@@ -13,3 +13,6 @@ extracted/
 wineprefix/
 evdi-src/
 *.log
+
+# Built by make
+/cursor_capture
