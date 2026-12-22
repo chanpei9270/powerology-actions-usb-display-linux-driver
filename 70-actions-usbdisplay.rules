@@ -1,0 +1,2 @@
+# Actions Micro USB display (1de1:f201): let plugdev and the logged-in user open its HID nodes
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1de1", ATTRS{idProduct}=="f201", MODE="0660", GROUP="plugdev", TAG+="uaccess"
